@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>課題管理</title>
+  <style>
+    /* ===== 色や大きさをここでまとめて決める ===== */
+    :root {
+      --bg: #f3f6f5;
+      --ink: #1b2a28;
+      --sub: #5d6f6c;
+      --line: #d5dedc;
+      --accent: #0f6b5c;
+      --alert: #b4491f;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Hiragino Sans", "Yu Gothic", Meiryo, sans-serif;
+      line-height: 1.7;
+    }
+
+    header {
+      background: var(--accent);
+      color: #fff;
+      padding: 20px;
+    }
+    header h1 { margin: 0; font-size: 1.25rem; }
+    header p  { margin: 4px 0 0; font-size: 0.875rem; opacity: 0.85; }
+
+    main {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+    main h2 { font-size: 1.125rem; margin: 0 0 16px; }
+
+    /* 課題の1件分 */
+    .task {
+      background: #fff;
+      border-left: 4px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+      padding: 12px 16px;
+      margin-bottom: 12px;
+    }
+    .task.soon { border-left-color: var(--alert); }  /* 期限が近いと赤 */
+    .task .course   { font-size: 0.8125rem; color: var(--sub); }
+    .task .title    { font-weight: 700; }
+    .task .deadline { font-size: 0.875rem; color: var(--sub); }
+    .task.soon .deadline { color: var(--alert); font-weight: 700; }
+
+    .empty { color: var(--sub); }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>課題管理</h1>
+    <p>Google ClassroomとWebClassの課題をひとつにまとめる</p>
+  </header>
+
+  <main>
+    <h2>課題一覧</h2>
+    <div id="task-list"></div>
+  </main>
+
+  <script>
+    // ===== 課題データ（今は手書きのサンプル）=====
+    // 後でGoogle Classroomから取得したデータに置き換える。
+    // このリストを空 [] にすると「まだ課題はありません」が表示される。
+    const tasks = [
+      { course: "情報ネットワーク", title: "レポート第3回", deadline: "2026-12-07T23:59" },
+      { course: "数学",           title: "演習問題 第5章", deadline: "2026-12-12T23:59" },
+      { course: "英語",           title: "エッセイ提出",   deadline: "2026-12-20T23:59" }
+    ];
+
+    // 締切の表示を「2026/12/07 23:59」の形にする
+    function formatDate(d) {
+      const p = (n) => String(n).padStart(2, "0");
+      return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    // 画面に課題を表示する
+    function render() {
+      const list = document.getElementById("task-list");
+
+      if (tasks.length === 0) {
+        list.innerHTML = '<p class="empty">まだ課題はありません</p>';
+        return;
+      }
+
+      const now = new Date();
+      const threeDays = 3 * 24 * 60 * 60 * 1000;
+
+      // 締切が近い順に並べる
+      const sorted = [...tasks].sort((a, b) => new Date(a.deadline) - new Date(b.deadline));
+
+      list.innerHTML = sorted.map((t) => {
+        const d = new Date(t.deadline);
+        const soon = d - now < threeDays;  // 3日以内なら赤く表示
+        return `
+          <div class="task ${soon ? "soon" : ""}">
+            <div class="course">${t.course}</div>
+            <div class="title">${t.title}</div>
+            <div class="deadline">締切：${formatDate(d)}</div>
+          </div>`;
+      }).join("");
+    }
+
+    render();
+  </script>
+
+</body>
+</html>
