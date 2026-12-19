@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>課題ボード</title>
+<script>
+/* 入口：端末に合わせて pc.html / mobile.html へ振り分けます。
+   ログイン後に付く「#…」や「?…」はそのまま引き継ぎます。
+   手動切替：?ui=pc または ?ui=mobile を付けて開く */
+(function () {
+  var p = new URLSearchParams(location.search), u = p.get('ui');
+  p.delete('ui');
+  if (u !== 'pc' && u !== 'mobile') {
+    u = (/iPhone|iPod|Android.+Mobile|Mobile.+Firefox/i.test(navigator.userAgent) || screen.width <= 820) ? 'mobile' : 'pc';
+  }
+  var q = p.toString();
+  location.replace(u + '.html' + (q ? '?' + q : '') + location.hash);
+})();
+</script>
+</head>
+<body style="font-family:sans-serif;padding:24px">
+<p>読み込み中…</p>
+<p><a href="pc.html">パソコン版</a> ／ <a href="mobile.html">スマホ版</a></p>
+</body>
+</html>
