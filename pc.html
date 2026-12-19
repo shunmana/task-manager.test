@@ -234,6 +234,7 @@ const $=s=>document.querySelector(s);
 const SUPABASE_URL='https://umtdvqubvpcirgsikcxx.supabase.co';
 const SUPABASE_KEY='sb_publishable_XLnEs18cL7y0tt4AuGiEMw_PbdB1Bgs';
 const GOOGLE_SCOPES='https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly';
+let pendingRT=(()=>{try{const r=new URLSearchParams(location.hash.replace(/^#/,'')).get('provider_refresh_token');if(r)sessionStorage.setItem('prt',r);return r||sessionStorage.getItem('prt')||null}catch(e){return null}})();
 const sb=(SUPABASE_URL&&SUPABASE_KEY&&window.supabase)?window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY):null;
 let USER=null;
 const D=['日','月','火','水','木','金','土'];
@@ -878,49 +879,43 @@ function listenRT(){
   if(rt)return;
   rt=sb.channel('kb').on('postgres_changes',{event:'*',schema:'public'},()=>{if(Date.now()-lastW<2500)return;clearTimeout(rtT);rtT=setTimeout(loadAll,700)}).subscribe();
 }
-const GT=()=>{try{const o=JSON.parse(sessionStorage.getItem('gt')||'null');return o&&Date.now()-o.ts<55*60*1000?o.t:null}catch(e){return null}};
-async function gget(url,tok){
-  const r=await fetch(url,{headers:{Authorization:'Bearer '+tok}});
-  if(!r.ok){const e=new Error(String(r.status));e.code=r.status;throw e}
-  return r.json();
-}
-async function gall(base,key,tok){
-  let out=[],tk='';
-  do{const j=await gget(base+(tk?'&pageToken='+encodeURIComponent(tk):''),tok);out=out.concat(j[key]||[]);tk=j.nextPageToken||''}while(tk);
-  return out;
+async function saveRefreshToken(){
+  if(!sb||!USER)return;
+  const rtVal=pendingRT||sessionStorage.getItem('prt');
+  if(!rtVal)return;
+  const{error}=await sb.from('user_google_tokens').upsert(
+    {user_id:USER.id,refresh_token:rtVal,updated_at:new Date().toISOString()},
+    {onConflict:'user_id'}
+  );
+  if(error){console.error('refresh_token保存エラー:',error);msg('自動更新キーの保存に失敗しました：'+(error.message||error.code))}
+  else{if(pendingRT===rtVal)pendingRT=null;sessionStorage.removeItem('prt')}
 }
 async function fetchClassroom(){
   if(!sb||!USER){msg('先にログインしてください');return false}
-  const tok=GT();
-  if(!tok){setLink('ng');msg('Classroomの許可が切れています。ログアウトして、もう一度ログインしてください');return false}
   try{
-    const API='https://classroom.googleapis.com/v1/courses';
-    const courses=await gall(API+'?studentId=me&courseStates=ACTIVE&pageSize=50','courses',tok);
-    const since=Date.now()-14*864e5,rows=[];let skipped=0;
-    for(const c of courses){
-      const cw=await gall(API+'/'+c.id+'/courseWork?courseWorkStates=PUBLISHED&pageSize=100','courseWork',tok);
-      const sub=await gall(API+'/'+c.id+'/courseWork/-/studentSubmissions?userId=me&pageSize=100','studentSubmissions',tok);
-      const sm=new Map(sub.map(x=>[x.courseWorkId,x.state]));
-      cw.forEach(w=>{
-        if(!w.dueDate){if(Date.now()-Date.parse(w.creationTime||'')>90*864e5){skipped++;return}const s0=sm.get(w.id);rows.push({owner_id:USER.id,source:'classroom',external_id:c.id+'/'+w.id,course:c.name,title:w.title,description:w.description||'',due_at:null,submit_method:'cr',visibility:'private',submitted:s0==='TURNED_IN'||s0==='RETURNED',url:w.alternateLink||''});return}
-        const dd=w.dueDate,dt=w.dueTime||{};
-        const due=w.dueTime?new Date(Date.UTC(dd.year,dd.month-1,dd.day,dt.hours||0,dt.minutes||0)):new Date(dd.year,dd.month-1,dd.day,23,59);
-        if(due.getTime()<since)return;
-        const stt=sm.get(w.id);
-        rows.push({owner_id:USER.id,source:'classroom',external_id:c.id+'/'+w.id,course:c.name,title:w.title,description:w.description||'',due_at:due.toISOString(),submit_method:'cr',visibility:'private',submitted:stt==='TURNED_IN'||stt==='RETURNED',url:w.alternateLink||''});
-      });
+    await saveRefreshToken();
+    lastW=Date.now();
+    const{data,error}=await sb.functions.invoke('sync-classroom');
+    if(error){
+      let errBody=null;
+      if(error.context&&typeof error.context.json==='function'){errBody=await error.context.json().catch(()=>null)}
+      setLink('ng');
+      msg((errBody&&errBody.message)||'Classroomの許可が切れました。ログアウトして、もう一度ログインしてください');
+      return false;
+    }
+    if(data&&data.error){
+      setLink('ng');
+      msg(data.message||'Classroomから取得できませんでした');
+      return false;
     }
     lastW=Date.now();
-    if(rows.length){const{error}=await sb.from('tasks').upsert(rows,{onConflict:'owner_id,source,external_id'});if(error)throw error}
     sessionStorage.setItem('lf',String(Date.now()));
     await loadAll();setLink('ok');
-    msg('Classroomから'+rows.length+'件を取得しました'+(skipped?'（作成から90日以上たった期限なしの課題'+skipped+'件は除外）':''));
+    msg('Classroomから'+(data?.count??0)+'件を取得しました'+(data?.noDue?'（うち期限なし'+data.noDue+'件）':''));
     return true;
   }catch(e){
     setLink('ng');
-    if(e.code===401){sessionStorage.removeItem('gt');msg('Classroomの許可が切れました。ログアウトして、もう一度ログインしてください')}
-    else if(e.code===403)msg('Classroomの取得が許可されていません（大学の管理者の設定や、許可の範囲を確認してください）');
-    else sbErr(e,'Classroomから取得できませんでした');
+    sbErr(e,'Classroomから取得できませんでした');
     return false;
   }
 }
@@ -928,29 +923,35 @@ async function refreshSb(b){
   try{
     if(!USER){msg('ログインすると更新できます');return}
     await loadAll();
-    if(GT())await fetchClassroom();else msg('Classroomから取得するには、ログアウトして、もう一度ログインしてください');
+    await fetchClassroom();
   }finally{b.disabled=false;b.textContent='🔄 更新';last=new Date();ago()}
 }
 async function login(){
-  const{error}=await sb.auth.signInWithOAuth({provider:'google',options:{redirectTo:location.origin+location.pathname.replace(/[^/]*$/,''),scopes:GOOGLE_SCOPES}});
+  const{error}=await sb.auth.signInWithOAuth({
+    provider:'google',
+    options:{redirectTo:location.origin+location.pathname.replace(/[^/]*$/,''),scopes:GOOGLE_SCOPES,queryParams:{access_type:'offline',prompt:'consent'}}
+  });
   if(error)sbErr(error,'ログインを開始できません');
 }
-async function logout(){await sb.auth.signOut();sessionStorage.removeItem('gt');sessionStorage.removeItem('lf')}
+async function logout(){await sb.auth.signOut();pendingRT=null;sessionStorage.removeItem('prt');sessionStorage.removeItem('gt');sessionStorage.removeItem('lf')}
 function resetData(){A.length=0;UIDX.clear();M={};SC={};SEEN.length=0;ST={};SCIDS=new Set();if(rt){sb.removeChannel(rt);rt=null}}
 async function initData(){
   if(!sb||!USER)return;
+  await saveRefreshToken();
   await loadAll();listenRT();
-  if(GT()&&Date.now()-(+sessionStorage.getItem('lf')||0)>6e5)fetchClassroom();
+  if(Date.now()-(+sessionStorage.getItem('lf')||0)>6e5)await fetchClassroom();
+  else setLink('ok');
 }
 if(sb){
   sb.auth.onAuthStateChange((ev,session)=>{
-    if(session&&session.provider_token){
-      let o=null;try{o=JSON.parse(sessionStorage.getItem('gt')||'null')}catch(e){}
-      if(!o||o.t!==session.provider_token)sessionStorage.setItem('gt',JSON.stringify({t:session.provider_token,ts:Date.now()}));
+    if(session&&session.provider_refresh_token){
+      pendingRT=session.provider_refresh_token;
+      try{sessionStorage.setItem('prt',pendingRT)}catch(e){}
+      if(USER&&session.user&&USER.id===session.user.id)setTimeout(saveRefreshToken,0);
     }
     const u=session?session.user:null;
     if(u&&(!USER||USER.id!==u.id)){USER=u;authUI();setTimeout(initData,0)}
-    else if(!u&&USER){USER=null;resetData();authUI();render()}
+    else if(!u&&USER){USER=null;pendingRT=null;sessionStorage.removeItem('prt');resetData();authUI();render()}
   });
   document.addEventListener('visibilitychange',()=>{if(!document.hidden&&USER&&Date.now()-lastW>3000)loadAll()});
 }

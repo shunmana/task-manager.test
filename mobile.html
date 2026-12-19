@@ -2217,7 +2217,9 @@ document.addEventListener('compositionend', e => { if (e.target.dataset.action =
 
 /* ===== データベース（Supabase）：PC版(pc.html)と同じテーブルを使います ===== */
 const SUPABASE_URL = 'https://umtdvqubvpcirgsikcxx.supabase.co', SUPABASE_KEY = 'sb_publishable_XLnEs18cL7y0tt4AuGiEMw_PbdB1Bgs', GOOGLE_SCOPES = 'https://www.googleapis.com/auth/classroom.courses.readonly https://www.googleapis.com/auth/classroom.coursework.me.readonly';
+let pendingRT = (() => { try { const r = new URLSearchParams(location.hash.replace(/^#/, '')).get('provider_refresh_token'); if (r) sessionStorage.setItem('prt', r); return r || sessionStorage.getItem('prt') || null; } catch (e) { return null; } })();
 const sb = SUPABASE_URL && SUPABASE_KEY && window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY) : null;
+if (sb) sb.auth.onAuthStateChange((_, ss) => { if (ss && ss.provider_refresh_token) { pendingRT = ss.provider_refresh_token; try { sessionStorage.setItem('prt', pendingRT); } catch (e) {} } });
 const LS = 'kadai-mobile-v2', ROOT = location.origin + location.pathname.replace(/[^/]*$/, '');
 let USER = null, READY = false, ST = {}, SCIDS = new Set(), sig = {}, lastW = 0, saveTimer = null, queue = Promise.resolve();
 const DEMO = JSON.stringify({ tasks: STATE.tasks, schedules: STATE.schedules, settings: STATE.settings });
@@ -2225,49 +2227,46 @@ const msg = t => showToast(t), sbErr = (e, m) => { console.error(e); showToast(m
 const setLink = s => { if (s === 'ok') { STATE.lastSync = new Date(); renderApp(); } };
 const sync = fn => (queue = queue.then(fn).catch(e => sbErr(e, '同期できませんでした：' + (e.message || e))));
 const settingsOut = () => ({ ...STATE.settings, week: STATE.settings.weekStart, done: STATE.settings.showDone });
-const GT=()=>{try{const o=JSON.parse(sessionStorage.getItem('gt')||'null');return o&&Date.now()-o.ts<55*60*1000?o.t:null}catch(e){return null}};
-async function gget(url,tok){
-  const r=await fetch(url,{headers:{Authorization:'Bearer '+tok}});
-  if(!r.ok){const e=new Error(String(r.status));e.code=r.status;throw e}
-  return r.json();
+async function saveRefreshToken() {
+  if (!sb || !USER) return;
+  const rtVal = pendingRT || sessionStorage.getItem('prt');
+  if (!rtVal) return;
+  const { error } = await sb.from('user_google_tokens').upsert(
+    { user_id: USER.id, refresh_token: rtVal, updated_at: new Date().toISOString() },
+    { onConflict: 'user_id' }
+  );
+  if (error) { console.error('refresh_token保存エラー:', error); msg('自動更新キーの保存に失敗しました：' + (error.message || error.code)); }
+  else { if (pendingRT === rtVal) pendingRT = null; sessionStorage.removeItem('prt'); }
 }
-async function gall(base,key,tok){
-  let out=[],tk='';
-  do{const j=await gget(base+(tk?'&pageToken='+encodeURIComponent(tk):''),tok);out=out.concat(j[key]||[]);tk=j.nextPageToken||''}while(tk);
-  return out;
-}
-async function fetchClassroom(){
-  if(!sb||!USER){msg('先にログインしてください');return false}
-  const tok=GT();
-  if(!tok){setLink('ng');msg('Classroomの許可が切れています。ログアウトして、もう一度ログインしてください');return false}
-  try{
-    const API='https://classroom.googleapis.com/v1/courses';
-    const courses=await gall(API+'?studentId=me&courseStates=ACTIVE&pageSize=50','courses',tok);
-    const since=Date.now()-14*864e5,rows=[];let skipped=0;
-    for(const c of courses){
-      const cw=await gall(API+'/'+c.id+'/courseWork?courseWorkStates=PUBLISHED&pageSize=100','courseWork',tok);
-      const sub=await gall(API+'/'+c.id+'/courseWork/-/studentSubmissions?userId=me&pageSize=100','studentSubmissions',tok);
-      const sm=new Map(sub.map(x=>[x.courseWorkId,x.state]));
-      cw.forEach(w=>{
-        if(!w.dueDate){skipped++;return}
-        const dd=w.dueDate,dt=w.dueTime||{};
-        const due=w.dueTime?new Date(Date.UTC(dd.year,dd.month-1,dd.day,dt.hours||0,dt.minutes||0)):new Date(dd.year,dd.month-1,dd.day,23,59);
-        if(due.getTime()<since)return;
-        const stt=sm.get(w.id);
-        rows.push({owner_id:USER.id,source:'classroom',external_id:c.id+'/'+w.id,course:c.name,title:w.title,description:w.description||'',due_at:due.toISOString(),submit_method:'cr',visibility:'private',submitted:stt==='TURNED_IN'||stt==='RETURNED',url:w.alternateLink||''});
-      });
+async function fetchClassroom() {
+  if (!sb || !USER) { msg('先にログインしてください'); return false; }
+  try {
+    await saveRefreshToken();
+    lastW = Date.now();
+    const { data, error } = await sb.functions.invoke('sync-classroom');
+    if (error) {
+      let errBody = null;
+      if (error.context && typeof error.context.json === 'function') {
+        errBody = await error.context.json().catch(() => null);
+      }
+      setLink('ng');
+      msg((errBody && errBody.message) || 'Classroomの許可が切れました。ログアウトして、もう一度ログインしてください');
+      return false;
     }
-    lastW=Date.now();
-    if(rows.length){const{error}=await sb.from('tasks').upsert(rows,{onConflict:'owner_id,source,external_id'});if(error)throw error}
-    sessionStorage.setItem('lf',String(Date.now()));
-    await loadAll();setLink('ok');
-    msg('Classroomから'+rows.length+'件を取得しました'+(skipped?'（期限のない'+skipped+'件は除外）':''));
+    if (data && data.error) {
+      setLink('ng');
+      msg(data.message || 'Classroomから取得できませんでした');
+      return false;
+    }
+    lastW = Date.now();
+    sessionStorage.setItem('lf', String(Date.now()));
+    await loadAll();
+    setLink('ok');
+    msg('Classroomから' + (data?.count ?? 0) + '件を取得しました' + (data?.noDue ? '（うち期限なし' + data.noDue + '件）' : ''));
     return true;
-  }catch(e){
+  } catch (e) {
     setLink('ng');
-    if(e.code===401){sessionStorage.removeItem('gt');msg('Classroomの許可が切れました。ログアウトして、もう一度ログインしてください')}
-    else if(e.code===403)msg('Classroomの取得が許可されていません（大学の管理者の設定や、許可の範囲を確認してください）');
-    else sbErr(e,'Classroomから取得できませんでした');
+    sbErr(e, 'Classroomから取得できませんでした');
     return false;
   }
 }
@@ -2336,19 +2335,33 @@ async function loadAll() {
   sig = { s: d.data ? JSON.stringify(settingsOut()) : '' };
   READY = true; STATE.lastSync = new Date(); renderApp();
 }
-const refreshAll = async () => { await loadAll(); if (GT()) await fetchClassroom(); else showToast('Classroomから取得するには、ログアウトして再ログインしてください'); };
-async function initData() { await loadAll(); if (GT() && Date.now() - (+sessionStorage.getItem('lf') || 0) > 6e5) fetchClassroom(); }
+const refreshAll = async () => { await loadAll(); await fetchClassroom(); };
+async function initData() {
+  await saveRefreshToken();
+  await loadAll();
+  if (Date.now() - (+sessionStorage.getItem('lf') || 0) > 6e5) await fetchClassroom();
+}
 function watchAuth() {
   if (!sb) return;
   sb.auth.onAuthStateChange((ev, ss) => {
-    if (ss && ss.provider_token) { try { const o = JSON.parse(sessionStorage.getItem('gt') || 'null'); if (!o || o.t !== ss.provider_token) sessionStorage.setItem('gt', JSON.stringify({ t: ss.provider_token, ts: Date.now() })); } catch (e) {} }
+    if (ss && ss.provider_refresh_token) {
+      pendingRT = ss.provider_refresh_token;
+      try { sessionStorage.setItem('prt', pendingRT); } catch (e) {}
+      if (USER && ss.user && USER.id === ss.user.id) setTimeout(() => sync(saveRefreshToken), 0);
+    }
     const u = ss ? ss.user : null;
-    if (u && (!USER || USER.id !== u.id)) { USER = u; READY = false; setTimeout(() => sync(initData)); }
-    else if (!u && USER) { USER = null; READY = false; ST = {}; sig = {}; setData(JSON.parse(DEMO)); loadLocal(); renderApp(); }
+    if (u && (!USER || USER.id !== u.id)) { USER = u; READY = false; setTimeout(() => sync(initData), 0); }
+    else if (!u && USER) { USER = null; READY = false; pendingRT = null; sessionStorage.removeItem('prt'); ST = {}; sig = {}; setData(JSON.parse(DEMO)); loadLocal(); renderApp(); }
   });
 }
-async function loginGoogle() { const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: ROOT, scopes: GOOGLE_SCOPES } }); if (error) sbErr(error, 'ログインを開始できません'); }
-async function logoutGoogle() { await sync(push); await sb.auth.signOut(); sessionStorage.removeItem('gt'); sessionStorage.removeItem('lf'); }
+async function loginGoogle() {
+  const { error } = await sb.auth.signInWithOAuth({
+    provider: 'google',
+    options: { redirectTo: ROOT, scopes: GOOGLE_SCOPES, queryParams: { access_type: 'offline', prompt: 'consent' } }
+  });
+  if (error) sbErr(error, 'ログインを開始できません');
+}
+async function logoutGoogle() { await sync(push); await sb.auth.signOut(); pendingRT = null; sessionStorage.removeItem('prt'); sessionStorage.removeItem('gt'); sessionStorage.removeItem('lf'); }
 function acctHtml2() {
   const btn = 'tap-scale py-1.5 px-2 rounded-xl text-xs font-bold border w-full';
   return !sb ? '<p class="text-[11px] text-slate-500">データベース未設定のため、この端末にだけ保存しています。</p>'
